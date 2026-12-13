@@ -1,0 +1,1 @@
+{"action":{"default_title":"FixMyDay"},"background":{"service_worker":"background.js"},"description":"Dump your head while you browse. Get your day.","host_permissions":["https://*.netlify.app/*"],"manifest_version":3,"name":"FixMyDay","permissions":["sidePanel","notifications","alarms","storage"],"side_panel":{"default_path":"sidepanel.html"},"version":"1.0.0"}
