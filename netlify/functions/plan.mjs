@@ -9,19 +9,26 @@ Rules:
 - Do together: pairs or groups that can be combined, like calling someone while walking.
 - People: extract real names from the dump and draft a short ready to send message for each. Never invent people.
 - Drop for today: things that can wait, said kindly.
+- Use the profile: schedule deep/hard work inside the user's sharpest window and leave lighter tasks for the low-energy window. If they snooze a lot, break hard items into a smaller first step.
 - Encouragement: one kind line based on the actual day, never generic motivational poster talk.
 - No em dashes anywhere.
 - Evening mode: reflect on how the day went, celebrate what got done, carry over what matters tomorrow, keep timeline as tomorrow's gentle start.
 Return ONLY valid JSON with this shape:
 {"headline":"short warm headline","encouragement":"one kind line","top3":["...","...","..."],"timeline":[{"time":"09:30","duration":"30m","title":"...","note":"..."}],"together":["..."],"people":[{"name":"...","message":"..."}],"drop":["..."]}`;
 
-function fallbackPlan(dump, mode) {
+function fallbackPlan(dump, mode, profile = {}) {
   const parts = dump.split(/[,\n.;]+/).map(s => s.trim()).filter(s => s.length > 3).slice(0, 8);
   const items = parts.length ? parts : ['Clear the first small thing'];
-  const start = new Date(); start.setMinutes(0); start.setHours(Math.min(20, start.getHours() + 1));
+  const windowHour = profile.bestWindow === 'morning' ? 9 : profile.bestWindow === 'afternoon' ? 13 : profile.bestWindow === 'evening' ? 16 : null;
+  const start = new Date();
+  start.setMinutes(0);
+  start.setHours(windowHour ?? Math.min(20, start.getHours() + 1));
+  const note = profile.snoozeRate >= 0.3 && profile.snoozeCount >= 2
+    ? 'Start with the smallest first step. Five minutes is enough.'
+    : 'One thing at a time. Start with the smallest first step.';
   const timeline = items.map((title, i) => {
     const t = new Date(start.getTime() + i * 60 * 60000);
-    return { time: `${String(t.getHours()).padStart(2, '0')}:00`, duration: '45m', title: title[0].toUpperCase() + title.slice(1), note: 'One thing at a time. Start with the smallest first step.' };
+    return { time: `${String(t.getHours()).padStart(2, '0')}:00`, duration: '45m', title: title[0].toUpperCase() + title.slice(1), note };
   });
   return {
     headline: mode === 'evening' ? 'Today, closed gently' : 'Your day, sorted',
@@ -53,7 +60,7 @@ export default async (req) => {
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: SYSTEM },
-        { role: 'user', content: `Mode: ${mode}. Local time: ${body.localTime || ''} (${body.timezone || 'local'}).\nRecent work mode signals: ${JSON.stringify(body.history || []).slice(0, 1200)}\n\nMy dump:\n${dump}` }
+        { role: 'user', content: `Mode: ${mode}. Local time: ${body.localTime || ''} (${body.timezone || 'local'}).\nWork mode profile: ${JSON.stringify(body.profile || {})}\nRecent work mode signals: ${JSON.stringify(body.history || []).slice(0, 1200)}\n\nMy dump:\n${dump}` }
       ]
     });
     const plan = JSON.parse(completion.choices[0].message.content);
@@ -62,7 +69,7 @@ export default async (req) => {
   } catch (err) {
     // Honest fallback so the demo never dies if the gateway is not active yet
     // (it activates after the first production deploy). Source is reported.
-    return Response.json({ plan: fallbackPlan(dump, mode), source: 'fallback', detail: String(err?.message || err).slice(0, 200) });
+    return Response.json({ plan: fallbackPlan(dump, mode, body.profile), source: 'fallback', detail: String(err?.message || err).slice(0, 200) });
   }
 };
 

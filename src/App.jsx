@@ -1,6 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { computeProfile, computeStreak, computeWeekly, buildInsights } from './workMode.js';
+import { shareSlipImage } from './shareSlip.js';
 
 const SAMPLE = "Okay so I have class by 10, mum's birthday gift still not bought, that client is owing me and I need to chase the invoice, gym maybe, I promised Gospel feedback on his design, exam next week I have not started reading, buy data, church rehearsal 6pm, reply Walid about the feedback doc, my room is a mess, and I really want to finish the landing page today if my head allows.";
+
+const ICONS = {
+  dump: <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>,
+  today: <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/></svg>,
+  history: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3h16v18l-3-2-2 2-3-2-3 2-2-2-3 2V3z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>,
+  insights: <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-8M22 20V7"/></svg>,
+};
+
+const TABS = [['dump', ICONS.dump, 'Dump'], ['today', ICONS.today, 'Today'], ['history', ICONS.history, 'History'], ['insights', ICONS.insights, 'Insights']];
 
 function uid() { return Math.random().toString(36).slice(2, 10) + Date.now().toString(36); }
 function deviceId() {
@@ -47,6 +58,7 @@ export default function App() {
   const [mode, setMode] = useState('morning');
   const [text, setText] = useState('');
   const [listening, setListening] = useState(false);
+  const [typing, setTyping] = useState(false);
   const [canState, setCanState] = useState('idle');
   const [balls, setBalls] = useState([]);
   const [plan, setPlan] = useState(() => load('fmd-plan', null));
@@ -54,10 +66,18 @@ export default function App() {
   const [events, setEvents] = useState(() => load('fmd-events', []));
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [reminderOn, setReminderOn] = useState(false);
+  const [theme, setTheme] = useState(() => load('fmd-theme', 'dark'));
   const recRef = useRef(null);
   const wordsRef = useRef(0);
+  const typingRef = useRef(false);
 
   useEffect(() => { const t = setTimeout(() => setSplash(false), 1700); return () => clearTimeout(t); }, []);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    save('fmd-theme', theme);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#0b0d14' : '#f7f4ee');
+  }, [theme]);
   useEffect(() => save('fmd-plan', plan), [plan]);
   useEffect(() => save('fmd-history', history), [history]);
   useEffect(() => save('fmd-events', events), [events]);
@@ -65,6 +85,7 @@ export default function App() {
   const tasks = plan?.timeline || [];
   const doneCount = tasks.filter(t => t.done).length;
   const progress = tasks.length ? Math.round((doneCount / tasks.length) * 100) : 0;
+  const profile = useMemo(() => computeProfile(events), [events]);
 
   function spawnBall(word) {
     const id = uid();
@@ -105,6 +126,30 @@ export default function App() {
     try { rec.start(); setListening(true); setCanState('open'); setError(''); } catch { setError('Could not start the mic. Type your dump instead.'); }
   }
 
+  async function animateDump(full) {
+    if (typingRef.current) return;
+    typingRef.current = true;
+    setTyping(true);
+    setText('');
+    setCanState('open');
+    wordsRef.current = 0;
+    for (let i = 1; i <= full.length; i++) {
+      const slice = full.slice(0, i);
+      setText(slice);
+      if (slice.endsWith(' ') || i === full.length) {
+        const words = slice.trim().split(/\s+/);
+        if (words.length > wordsRef.current) {
+          spawnBall(words[words.length - 1]);
+          wordsRef.current = words.length;
+        }
+      }
+      await new Promise(r => setTimeout(r, 18));
+    }
+    typingRef.current = false;
+    setTyping(false);
+    fixMyDay(full);
+  }
+
   async function fixMyDay(dumpText) {
     const dump = (dumpText ?? text).trim();
     if (dump.length < 12) { setError('Dump a little more first. Messy is perfect.'); return; }
@@ -114,7 +159,7 @@ export default function App() {
     try {
       const res = await fetch('/api/plan', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ dump, mode, localTime: new Date().toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, history: events.slice(-40) })
+        body: JSON.stringify({ dump, mode, localTime: new Date().toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, history: events.slice(-40), profile })
       });
       if (!res.ok) throw new Error('plan failed');
       const data = await res.json();
@@ -153,11 +198,26 @@ export default function App() {
     });
   }
 
-  async function enableReminders() {
+  async function toggleReminders() {
     if (!('Notification' in window)) { setNotice('Notifications are not supported here.'); return; }
+    if (reminderOn) {
+      setReminderOn(false);
+      setNotice('Reminders off. You can turn them on anytime.');
+      return;
+    }
     const p = await Notification.requestPermission();
+    setReminderOn(p === 'granted');
     setNotice(p === 'granted' ? 'Reminders on. I will nudge you before each block.' : 'Reminders stay off. You can turn them on anytime.');
     if (p === 'granted' && plan) scheduleReminders(plan);
+  }
+
+  async function handleShare() {
+    try {
+      const r = await shareSlipImage(plan);
+      setNotice(r === 'shared' ? 'Slip shared.' : r === 'downloaded' ? 'Slip saved to your device.' : '');
+    } catch {
+      setNotice('Could not build the slip image.');
+    }
   }
 
   function toggleTask(id) {
@@ -183,19 +243,9 @@ export default function App() {
     setNotice('Snoozed. No guilt, the can remembers for next time.');
   }
 
-  const insights = useMemo(() => {
-    const done = events.filter(e => e.type === 'done');
-    const snoozed = events.filter(e => e.type === 'snooze');
-    const morning = done.filter(e => e.hour < 12).length;
-    const evening = done.filter(e => e.hour >= 17).length;
-    const list = [];
-    if (done.length) list.push(`You have checked off ${done.length} thing${done.length === 1 ? '' : 's'} so far. Momentum is building.`);
-    if (morning > evening && morning >= 2) list.push('You finish things best in the morning. Future plans will front load the hard stuff.');
-    if (evening > morning && evening >= 2) list.push('Evenings are your power hours. Future plans will save deep work for later.');
-    if (snoozed.length >= 2) list.push(`You snooze things ${snoozed.length} times so far. The can will start breaking those tasks into smaller first steps.`);
-    if (!list.length) list.push('Dump, check things off, and snooze honestly. The can studies your work mode and your plans get smarter.');
-    return list;
-  }, [events]);
+  const streak = useMemo(() => computeStreak(events), [events]);
+  const weekly = useMemo(() => computeWeekly(history, events), [history, events]);
+  const insights = useMemo(() => buildInsights(profile, streak, weekly), [profile, streak, weekly]);
 
   if (splash) return (
     <main className="splash">
@@ -210,8 +260,19 @@ export default function App() {
   return (
     <main className="app">
       <header className="topbar">
-        <div className="brand"><span className="brand-can">🗑</span> FixMyDay</div>
-        <button className="ghost-btn" onClick={enableReminders}>Reminders</button>
+        <div className="brand"><img className="brand-can" src="/icon.svg" alt="" width="22" height="25" aria-hidden="true" /> FixMyDay</div>
+        <div className="topbar-actions">
+          <button className="icon-btn" onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} title={theme === 'dark' ? 'Light theme' : 'Dark theme'}>
+            {theme === 'dark'
+              ? <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+              : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>}
+          </button>
+          <button className="icon-btn" onClick={toggleReminders} aria-pressed={reminderOn} aria-label={reminderOn ? 'Reminders on' : 'Reminders off'} title={reminderOn ? 'Reminders on' : 'Reminders off'}>
+            {reminderOn
+              ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+              : <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/><line x1="19" y1="6" x2="5" y2="18" stroke="currentColor" strokeWidth="2" strokeLinecap="round"/></svg>}
+          </button>
+        </div>
       </header>
 
       {tab === 'dump' && (
@@ -230,14 +291,14 @@ export default function App() {
           </div>
 
           <label className="dump-label" htmlFor="dump">{mode === 'evening' ? 'How did today really go?' : 'Everything on your mind. Messy is perfect.'}</label>
-          <textarea id="dump" value={text} onChange={e => onTextChange(e.target.value)} rows={5}
+          <textarea id="dump" value={text} onChange={e => onTextChange(e.target.value)} rows={4}
             placeholder="Class by 10, mum's gift, client owing me, gym, that message I keep avoiding..." />
           {error && <p className="error">{error}</p>}
           {notice && <p className="notice">{notice}</p>}
-          <button className="big-btn" disabled={canState === 'processing'} onClick={() => fixMyDay()}>
+          <button className="big-btn" disabled={canState === 'processing' || typing} onClick={() => fixMyDay()}>
             {canState === 'processing' ? 'Fixing...' : mode === 'evening' ? 'Close the day' : 'Fix my day'}
           </button>
-          <button className="link-btn" onClick={() => { setText(SAMPLE); onTextChange(SAMPLE); fixMyDay(SAMPLE); }}>Try a sample dump</button>
+          <button className="link-btn" disabled={typing || canState === 'processing'} onClick={() => animateDump(SAMPLE)}>Try a sample dump</button>
           <p className="fineprint">Works in any language you dump in. Voice uses your browser speech recognition. Typing always works.</p>
         </section>
       )}
@@ -301,7 +362,10 @@ export default function App() {
 
               {notice && <p className="notice dark">{notice}</p>}
               <div className="slip-foot">Dumped, sorted, done. New dump anytime from the can.</div>
-              <button className="big-btn" onClick={() => { setText(''); wordsRef.current = 0; setCanState('idle'); setTab('dump'); }}>New dump</button>
+              <div className="slip-actions">
+                <button className="sub-btn" onClick={handleShare}>Share slip</button>
+                <button className="big-btn" onClick={() => { setText(''); wordsRef.current = 0; setCanState('idle'); setTab('dump'); }}>New dump</button>
+              </div>
             </article>
           )}
         </section>
@@ -324,19 +388,46 @@ export default function App() {
       {tab === 'insights' && (
         <section className="screen">
           <h2 className="screen-title">Your work mode</h2>
-          <p className="muted">The can studies how you actually work: what you finish, what you snooze, and when you are sharp. Plans adapt from there.</p>
-          {insights.map((s, i) => <div className="insight" key={i}>{s}</div>)}
           <div className="stat-grid">
-            <div><strong>{history.length}</strong><span>dumps</span></div>
-            <div><strong>{events.filter(e => e.type === 'done').length}</strong><span>checked off</span></div>
-            <div><strong>{events.filter(e => e.type === 'snooze').length}</strong><span>snoozes</span></div>
+            <div><strong>{streak.current}</strong><span>day streak</span></div>
+            <div><strong>{streak.best}</strong><span>best run</span></div>
+            <div><strong>{profile.doneCount}</strong><span>checked off</span></div>
+            <div><strong>{profile.snoozeCount}</strong><span>snoozes</span></div>
           </div>
+          {insights.map((s, i) => <div className="insight" key={i}>{s}</div>)}
+
+          <div className="card">
+            <h3>This week</h3>
+            <div className="week-bars">
+              {weekly.bars.map(b => (
+                <div key={b.label} className="week-bar">
+                  <i style={{ height: `${Math.round((b.count / weekly.peak) * 64)}px` }} aria-hidden="true" />
+                  <em>{b.label}</em>
+                </div>
+              ))}
+            </div>
+            <div className="kv"><span>Dumps</span><span>{weekly.dumps}</span></div>
+            <div className="kv"><span>Checked off</span><span>{weekly.done}</span></div>
+            <div className="kv"><span>Snoozes</span><span>{weekly.snoozes}</span></div>
+            <div className="kv"><span>Planned done</span><span>{weekly.rate}%</span></div>
+            <div className="kv"><span>Best day</span><span>{weekly.win}</span></div>
+          </div>
+
+          {weekly.carry.length > 0 && (
+            <div className="card">
+              <h3>Carry over</h3>
+              <ul className="plain-list">{weekly.carry.map((t, i) => <li key={i}>{t}</li>)}</ul>
+              <button className="big-btn" onClick={() => { setText(weekly.carry.join('. ')); wordsRef.current = 0; setMode('evening'); setTab('dump'); }}>Dump for tomorrow</button>
+            </div>
+          )}
+
           <button className="big-btn" onClick={() => { setMode('evening'); setTab('dump'); }}>Dump how today went</button>
         </section>
       )}
 
       <nav className="bottom-nav" aria-label="Main">
-        {[['dump', '🗑', 'Dump'], ['today', '🧾', 'Today'], ['history', '🗂', 'History'], ['insights', '✦', 'Insights']].map(([id, icon, label]) => (
+        <span className="nav-indicator" style={{ '--i': Math.max(0, TABS.findIndex(([id]) => id === tab)) }} aria-hidden="true" />
+        {TABS.map(([id, icon, label]) => (
           <button key={id} className={tab === id ? 'nav-btn on' : 'nav-btn'} onClick={() => setTab(id)}>
             <span>{icon}</span>{label}
           </button>
